@@ -1,0 +1,88 @@
+---
+- name: Deploy Flask Application from Amazon ECR
+  hosts: webservers
+  become: true
+  gather_facts: true
+
+  vars:
+    aws_region: ap-south-1
+    ecr_registry: "133210447219.dkr.ecr.ap-south-1.amazonaws.com"
+    ecr_image: "133210447219.dkr.ecr.ap-south-1.amazonaws.com/devops-major-project:latest"
+    container_name: "flask-production-app"
+
+  tasks:
+    - name: Update apt package cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker, unzip and Python Docker SDK
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - unzip
+          - python3-docker
+        state: present
+
+    - name: Download AWS CLI v2 installer
+      ansible.builtin.get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+        dest: /tmp/awscliv2.zip
+        mode: '0644'
+
+    - name: Extract AWS CLI installer
+      ansible.builtin.unarchive:
+        src: /tmp/awscliv2.zip
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/aws/install
+
+    - name: Install AWS CLI v2
+      ansible.builtin.command:
+        cmd: /tmp/aws/install --update
+        creates: /usr/local/bin/aws
+
+    - name: Ensure Docker service is enabled and running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add ubuntu user to Docker group
+      ansible.builtin.user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    - name: Authenticate Docker with Amazon ECR
+      ansible.builtin.shell: |
+        aws ecr get-login-password --region {{ aws_region }} \
+        | docker login --username AWS --password-stdin {{ ecr_registry }}
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: false
+
+    - name: Pull Flask application image from ECR
+      community.docker.docker_image:
+        name: "{{ ecr_image }}"
+        source: pull
+
+    - name: Deploy Flask application container
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ ecr_image }}"
+        state: started
+        restart_policy: unless-stopped
+        ports:
+          - "80:5000"
+
+    - name: Verify Flask application health endpoint
+      ansible.builtin.uri:
+        url: http://localhost/health
+        method: GET
+        status_code: 200
+      register: health_check
+      retries: 10
+      delay: 10
+      until: health_check.status == 200
